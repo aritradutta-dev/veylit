@@ -22,33 +22,118 @@ public partial class Island
     int generation;
     int? lastVolume;
 
-    void ShowWave(bool show)
+    Brush accent = Brushes.White;
+    StackPanel? activeWave;
+    bool animated;
+    TimeSpan trackStart, length;
+    bool readingTime, seeking;
+    readonly System.Windows.Threading.DispatcherTimer seekDelay = new() { Interval = TimeSpan.FromMilliseconds(140) };
+
+    void UpdateWave()
     {
-        if (show == (Wave.Visibility == Visibility.Visible)) return;
-        Wave.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        if (!show)
+        StackPanel? target = privacy || !hasMedia ? null :
+            expanded ? (card == "Player" ? PlayerWave : null) : peeking ? PeekWave :
+            Wave.Visibility == Visibility.Visible ? Wave : null;
+        bool animate = playing && !test && SystemParameters.ClientAreaAnimation;
+        if (target == activeWave && animated == animate)
         {
-            foreach (Border bar in Wave.Children) bar.BeginAnimation(HeightProperty, null);
-            Wave.Children.Clear();
+            if (target != null)
+                foreach (Border bar in target.Children) bar.Background = accent;
             return;
         }
-        foreach (int height in new[] { 8, 14, 18, 11, 7 })
+        if (activeWave != null)
         {
+            foreach (Border bar in activeWave.Children) bar.BeginAnimation(HeightProperty, null);
+            activeWave.Children.Clear();
+        }
+        activeWave = target;
+        animated = animate;
+        if (target == null) return;
+        foreach (int height in new[] { 9, 16, 12, 7 })
+        {
+            double peak = height * (target == Wave ? .75 : 1);
             var bar = new Border {
-                Width = 3, Height = height, VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(1), CornerRadius = new CornerRadius(2),
-                Background = (Brush)FindResource("Mint")
+                Width = target == Wave ? 2 : 3, Height = playing ? peak : 4,
+                Margin = new Thickness(1, 0, 1, 0), CornerRadius = new CornerRadius(2),
+                VerticalAlignment = VerticalAlignment.Center, Background = accent
             };
-            Wave.Children.Add(bar);
-            if (SystemParameters.ClientAreaAnimation)
-                bar.BeginAnimation(HeightProperty, new DoubleAnimation(4, height, TimeSpan.FromMilliseconds(105 + height * 10)) {
+            target.Children.Add(bar);
+            if (animate)
+                bar.BeginAnimation(HeightProperty, new DoubleAnimation(3, peak, TimeSpan.FromMilliseconds(100 + height * 9)) {
                     AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever
                 });
         }
     }
 
+    // Sample the small decoded cover once per track. Favor saturated, legible colors.
+    static Brush ArtworkColor(BitmapSource image)
+    {
+        var bitmap = new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
+        var pixels = new byte[bitmap.PixelWidth * bitmap.PixelHeight * 4];
+        bitmap.CopyPixels(pixels, bitmap.PixelWidth * 4, 0);
+        int best = 0;
+        Color color = Colors.White;
+        for (int i = 0; i < pixels.Length; i += 28)
+        {
+            byte r = pixels[i+2], g = pixels[i+1], b = pixels[i];
+            int high = Math.Max(r, Math.Max(g,b)), low = Math.Min(r, Math.Min(g,b));
+            int score = (high - low) * high;
+            if (pixels[i+3] < 200 || high < 165 || score <= best) continue;
+            best = score;
+            color = Color.FromRgb(r, g, b);
+        }
+        return new SolidColorBrush(color);
+    }
+
+    void ShowPlayer()
+    {
+        EmptyPlayer.Visibility = VisibleIf(!hasMedia);
+        ActivePlayer.Visibility = VisibleIf(hasMedia);
+        UpdateWave();
+        LayoutCard();
+    }
+
+    static string TimeLabel(TimeSpan value) => value.TotalHours >= 1
+        ? $"{(int)value.TotalHours}:{value.Minutes:00}:{value.Seconds:00}" : $"{value.Minutes}:{value.Seconds:00}";
+
+    void ShowPosition()
+    {
+        var elapsed = length * Timeline.Value;
+        Elapsed.Text = length > TimeSpan.Zero ? TimeLabel(elapsed) : "LIVE";
+        RemainingTime.Text = length > TimeSpan.Zero ? "−" + TimeLabel(length - elapsed) : "";
+        Timeline.Visibility = VisibleIf(length > TimeSpan.Zero);
+    }
+
+    async void CommitSeek()
+    {
+        seekDelay.Stop();
+        var current = session;
+        if (current == null || !Timeline.IsEnabled || Timeline.IsMouseCaptureWithin) return;
+        int request = generation;
+        seeking = true;
+        try
+        {
+            var position = trackStart + length * Timeline.Value;
+            bool ok = await current.TryChangePlaybackPositionAsync(position.Ticks);
+            if (!ok && request == generation) Notify("Seeking unavailable in this player");
+        }
+        catch (Exception) { if (request == generation) Notify("Media app unavailable"); }
+        finally { seeking = false; }
+    }
+
     async void SetupMedia()
     {
+        seekDelay.Tick += (_, _) => CommitSeek();
+        Timeline.ValueChanged += (_, _) => {
+            if (readingTime || !Timeline.IsEnabled) return;
+            ShowPosition();
+            seekDelay.Stop();
+            seekDelay.Start();
+        };
+        Timeline.LostMouseCapture += (_, _) => {
+            seekDelay.Stop();
+            seekDelay.Start();
+        };
         Volume.ValueChanged += (_, _) => {
             if (readingVolume || output == null) return;
             try
@@ -56,7 +141,7 @@ public partial class Island
                 var endpoint = output.AudioEndpointVolume;
                 endpoint.MasterVolumeLevelScalar = (float)(Volume.Value / 100);
                 if (endpoint.Mute) endpoint.Mute = false;
-                Level.Text = $"{Volume.Value:0}%";
+                Volume.ToolTip = $"{Volume.Value:0}%";
             }
             catch (Exception) { DisconnectAudio(); }
         };
@@ -66,7 +151,7 @@ public partial class Island
             manager.CurrentSessionChanged += SessionChanged;
             Connect();
         }
-        catch (Exception) { Artist.Text = "Windows media sessions are unavailable."; }
+        catch (Exception) { PlayerHint.Text = "Windows media sessions are unavailable."; }
     }
 
     void SessionChanged(Manager sender, CurrentSessionChangedEventArgs e) => Dispatcher.InvokeAsync(Connect);
@@ -86,6 +171,7 @@ public partial class Island
 
     async void ReadTrack()
     {
+        seekDelay.Stop();
         int request = ++generation;
         Session? current = session;
         try
@@ -97,8 +183,14 @@ public partial class Island
             Track.Text = hasMedia ? info!.Title.ReplaceLineEndings(" ") : "Nothing playing";
             Artist.Text = hasMedia ? (string.IsNullOrEmpty(info!.Artist) ? info.AlbumTitle : info.Artist).ReplaceLineEndings(" ")
                                    : "Start music or video in a Windows media app.";
+            if (hasMedia && !string.IsNullOrEmpty(info!.AlbumTitle) && Artist.Text != info.AlbumTitle && Track.Text != info.AlbumTitle)
+                Artist.Text += "  ·  " + info.AlbumTitle.ReplaceLineEndings(" ");
             Cover.ImageSource = null;
-            if (hasMedia && previous != Track.Text && !privacy && !running && !paused) Notify(Track.Text);
+            accent = Brushes.White;
+            RefreshMedia();
+            ShowPlayer();
+            if (hasMedia && previous != Track.Text && playing) PeekTrack();
+            else RenderCompact();
             if (info?.Thumbnail == null) return;
             using var stream = await info.Thumbnail.OpenReadAsync();
             if (generation != request || stream.Size is 0 or > 10000000) return;
@@ -107,10 +199,14 @@ public partial class Island
             image.BeginInit();
             image.CacheOption = BitmapCacheOption.OnLoad;
             image.DecodePixelWidth = 160;
+            image.DecodePixelHeight = 160;
             image.StreamSource = input;
             image.EndInit();
             image.Freeze();
             Cover.ImageSource = image;
+            accent = ArtworkColor(image);
+            UpdateWave();
+            RenderCompact();
         }
         catch (Exception) { /* Some players omit thumbnails or close during a read. */ }
     }
@@ -119,17 +215,30 @@ public partial class Island
     {
         try
         {
-            playing = session?.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-            Play.Content = playing ? "\uE769" : "\uE768";
-            var time = expanded && card == "Player" ? session?.GetTimelineProperties() : null;
-            if (time != null && time.EndTime > time.StartTime)
+            var playback = session?.GetPlaybackInfo();
+            playing = playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+            if (PlayGlyph.Tag is not bool shown || playing != shown)
             {
-                var elapsed = playing ? DateTimeOffset.UtcNow - time.LastUpdatedTime : TimeSpan.Zero;
-                Timeline.Value = Math.Clamp((time.Position + elapsed - time.StartTime) / (time.EndTime - time.StartTime), 0, 1);
+                PlayGlyph.Tag = playing;
+                PlayGlyph.Data = Geometry.Parse(playing ? "M0,0 H6 V20 H0 Z M13,0 H19 V20 H13 Z" : "M0,0 L18,11 L0,22 Z");
+                UpdateWave();
             }
-            else Timeline.Value = 0;
+            if (expanded && card == "Player" && !Timeline.IsMouseCaptureWithin && !seekDelay.IsEnabled && !seeking)
+            {
+                var time = session?.GetTimelineProperties();
+                trackStart = time?.StartTime ?? TimeSpan.Zero;
+                length = time != null && time.EndTime > trackStart ? time.EndTime - trackStart : TimeSpan.Zero;
+                Timeline.IsEnabled = length > TimeSpan.Zero && playback?.Controls.IsPlaybackPositionEnabled == true;
+                double delta = playing && time != null && time.LastUpdatedTime.Year > 1970
+                    ? (DateTimeOffset.UtcNow - time.LastUpdatedTime).TotalSeconds * (playback?.PlaybackRate ?? 1) : 0;
+                readingTime = true;
+                Timeline.Value = length == TimeSpan.Zero ? 0 :
+                    Math.Clamp(((time!.Position - trackStart).TotalSeconds + delta) / length.TotalSeconds, 0, 1);
+                ShowPosition();
+            }
         }
-        catch (Exception) { Connect(); }
+        catch (Exception) { Timeline.IsEnabled = false; }
+        finally { readingTime = false; }
         ReadVolume();
     }
 
@@ -161,6 +270,7 @@ public partial class Island
             {
                 output?.Dispose();
                 output = active;
+                OutputName.Text = active.FriendlyName;
                 lastVolume = null;
             }
             else active.Dispose();
@@ -169,10 +279,10 @@ public partial class Island
             int current = endpoint.Mute ? -1 : level;
             Volume.IsEnabled = Mute.IsEnabled = true;
             if (!Volume.IsMouseCaptureWithin) Volume.Value = level;
-            Level.Text = $"{level}%";
+            Volume.ToolTip = $"{level}%";
             Mute.Content = endpoint.Mute ? "\uE74F" : "\uE767";
             if (lastVolume != null && lastVolume != current && !expanded)
-                Notify(endpoint.Mute ? "Muted" : $"Volume   {level}%");
+                ShowHud(current);
             lastVolume = current;
         }
         catch (Exception) { DisconnectAudio(); }
@@ -196,7 +306,7 @@ public partial class Island
         output?.Dispose();
         output = null;
         Volume.IsEnabled = Mute.IsEnabled = false;
-        Level.Text = "—";
+        OutputName.Text = "No default output";
     }
 
     void StopMedia()

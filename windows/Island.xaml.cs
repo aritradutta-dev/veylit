@@ -15,18 +15,26 @@ namespace Veylit;
 
 public partial class Island : Window
 {
-    readonly DispatcherTimer hover = new() { Interval = TimeSpan.FromMilliseconds(220) };
-    readonly DispatcherTimer leave = new() { Interval = TimeSpan.FromMilliseconds(380) };
+    readonly DispatcherTimer hover = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    readonly DispatcherTimer leave = new() { Interval = TimeSpan.FromMilliseconds(320) };
     readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly bool test;
     readonly string folder;
-    bool expanded, pinned, privacy, floating, hoverEnabled = true, modal;
+    bool expanded, pinned, privacy, modal, peeking;
     string card = "Player";
     string? notice;
-    DateTime noticeUntil;
+    DateTime noticeUntil, peekUntil, hudUntil;
+    int? hudVolume;
     readonly Forms.NotifyIcon tray = new();
     readonly Dictionary<int, Action> shortcuts = new();
     nint handle;
+    enum Look { Notch, Glass, Floating }
+    record Preferences(Look Style = Look.Notch, bool Hover = true, bool Clock = false);
+    Preferences options = new();
+    bool Floating => options.Style == Look.Floating;
+    string SettingsPath => Path.Combine(folder, "settings.json");
+    Brush Mint => (Brush)FindResource("Mint");
+    static Visibility VisibleIf(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
 
     [STAThread]
     public static int Main(string[] args)
@@ -35,8 +43,7 @@ public partial class Island : Window
         using var instance = new System.Threading.Mutex(true, @"Local\Veylit.Windows" + (test ? ".Test" : ""), out bool first);
         if (!first) return 0;
         var app = new Application();
-        var island = new Island(test);
-        return app.Run(island);
+        return app.Run(new Island(test));
     }
 
     public Island(bool testing)
@@ -45,13 +52,19 @@ public partial class Island : Window
         folder = test ? Path.Combine(Path.GetTempPath(), Path.GetRandomFileName())
                       : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Veylit");
         InitializeComponent();
+        try
+        {
+            if (File.Exists(SettingsPath))
+                options = System.Text.Json.JsonSerializer.Deserialize<Preferences>(File.ReadAllText(SettingsPath)) ?? new();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
         Center();
         Surface.SizeChanged += (_, _) => Shape();
         foreach (RadioButton tab in Tabs.Children)
             tab.Click += (_, _) => Expand((string)tab.Tag, true);
         hover.Tick += (_, _) => {
             hover.Stop();
-            if (Surface.IsMouseOver && !expanded) Expand(DefaultCard(), false);
+            if (Surface.IsMouseOver && !expanded && options.Hover) Expand(DefaultCard(), false);
         };
         leave.Tick += (_, _) => {
             leave.Stop();
@@ -65,7 +78,7 @@ public partial class Island : Window
         };
         Loaded += (_, _) => {
             SetupTools();
-            SetupMedia();
+            if (!test) SetupMedia();
             Refresh();
             clock.Tick += (_, _) => Refresh();
             clock.Start();
@@ -78,76 +91,123 @@ public partial class Island : Window
             tray.Dispose();
             SaveNote();
             StopMedia();
+            SetAwake(false);
+            StopShare();
         };
     }
 
     void Center()
     {
         Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
-        Top = floating ? 10 : 0;
+        Top = 0;
     }
 
+    // Same virtual notch dimensions and cubic corner control points as IslandShape in Design.swift.
     void Shape()
     {
         double w = Surface.ActualWidth, h = Surface.ActualHeight;
         if (w < 10 || h < 10) return;
-        if (floating)
+        bool glass = Floating || (options.Style == Look.Glass && (expanded || peeking));
+        Shell.Fill = glass && !SystemParameters.HighContrast ? (Brush)FindResource("Glass") : Brushes.Black;
+        Shell.Stroke = dragTarget ? Brushes.White : glass ? (Brush)FindResource("Rim") : null;
+        double radius = expanded ? 32 : peeking ? (Floating ? 26 : 24) : Floating ? 9 : 12;
+        if (Floating)
+            Shell.Data = new RectangleGeometry(new Rect(0, 0, w, h), radius, radius);
+        else
         {
-            double radius = Math.Min(h / 2, 26);
-            Shell.Data = new RectangleGeometry(new Rect(1, 1, w - 2, h - 2), radius, radius);
-            return;
+            const double f = 7;
+            double r = Math.Min(radius, (h - f) / 1.05);
+            double reach = Math.Min(r * 1.18, h - f), c = r * .34;
+            Shell.Data = Geometry.Parse(FormattableString.Invariant(
+                $"M0,0 Q{f},0 {f},{f} V{h-reach} C{f},{h-c} {f+c},{h} {f+reach},{h} H{w-f-reach} C{w-f-c},{h} {w-f},{h-c} {w-f},{h-reach} V{f} Q{w-f},0 {w},0 Z"));
         }
-        // The small concave shoulders blend the notch into the screen edge.
-        double r = Math.Min((h - 9) / 1.5, 28);
-        Shell.Data = Geometry.Parse(FormattableString.Invariant(
-            $"M0,0 Q9,0 9,9 L9,{h-r-1} Q9,{h-1} {9+r},{h-1} H{w-9-r} Q{w-9},{h-1} {w-9},{h-r-1} V9 Q{w-9},0 {w},0 Z"));
+        Surface.Clip = Shell.Data;
+    }
+
+    // A damped spring sampled by WPF. Retarget from the current animated value on interruption.
+    sealed class Spring : IEasingFunction
+    {
+        public double Response { get; init; }
+        public double Damping { get; init; }
+        public double Ease(double t)
+        {
+            double phase = 2 * Math.PI * t * .55 / Response;
+            double frequency = Math.Sqrt(1 - Damping * Damping);
+            return 1 - Math.Exp(-Damping * phase) *
+                (Math.Cos(frequency * phase) + Damping / frequency * Math.Sin(frequency * phase));
+        }
     }
 
     void ResizeIsland(double width, double height)
     {
+        double inset = Floating ? (expanded || peeking ? 30 : 3) : 0;
+        if (Surface.Margin.Top != inset) Surface.Margin = new Thickness(0, inset, 0, 0);
+        var spring = expanded || peeking ? new Spring { Response = .36, Damping = .8 }
+                                         : new Spring { Response = .30, Damping = .94 };
         void Resize(DependencyProperty property, double target)
         {
-            if ((double)Surface.GetValue(property) == target && !Surface.HasAnimatedProperties) return;
-            var from = (double)Surface.GetValue(property);
+            if ((double)Surface.GetAnimationBaseValue(property) == target) return;
+            double from = (double)Surface.GetValue(property);
             Surface.SetValue(property, target);
             Surface.BeginAnimation(property, test || !SystemParameters.ClientAreaAnimation ? null :
-                new DoubleAnimation(from, target, TimeSpan.FromMilliseconds(245)) {
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                    FillBehavior = FillBehavior.Stop
+                new DoubleAnimation(from, target, TimeSpan.FromMilliseconds(550)) {
+                    EasingFunction = spring, FillBehavior = FillBehavior.Stop
                 });
         }
-        Resize(WidthProperty, width);
+        Resize(WidthProperty, width + (Floating ? 0 : 14));
         Resize(HeightProperty, height);
     }
 
-    string DefaultCard() => running || paused || finished ? "FocusCard" :
-        !hasMedia && shelf.Count > 0 ? "Shelf" : "Player";
+    void LayoutCard()
+    {
+        if (!expanded) return;
+        int height = privacy ? 92 : card switch {
+            "Player" => hasMedia ? 138 : 72,
+            "FocusCard" => running || paused || finished ? 104 : 88,
+            "Shelf" => shelf.Count == 0 ? 100 : 128,
+            "Today" or "DropCard" => 120,
+            "Devices" => 100,
+            "Help" => 134,
+            _ => 164
+        };
+        Cards.Height = height;
+        Header.Height = new GridLength(Floating ? 44 : 36);
+        ResizeIsland(500, Header.Height.Value + 10 + height + 18 + (Status.Visibility == Visibility.Visible ? 22 : 0));
+    }
+
+    string DefaultCard() => ringing ? "Today" : hasMedia && playing ? "Player" :
+        running || paused || finished ? "FocusCard" : card is "Help" or "Devices" or "Note" ? "Player" : card;
 
     void Expand(string name, bool pin)
     {
         hover.Stop();
         leave.Stop();
         Surface.Visibility = Visibility.Visible;
-        if (!expanded)
-        {
-            ResizeIsland(524, 246);
-            if (!test && SystemParameters.ClientAreaAnimation)
-                Expanded.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(235)));
-        }
+        bool changed = !expanded || card != name;
         expanded = true;
+        peeking = false;
         pinned = pin;
         card = name;
-        Compact.Visibility = Visibility.Collapsed;
+        Compact.Visibility = Peek.Visibility = Visibility.Collapsed;
         Expanded.Visibility = Visibility.Visible;
         Tabs.IsEnabled = !privacy;
         foreach (RadioButton tab in Tabs.Children)
             tab.IsChecked = !privacy && (string)tab.Tag == name;
         foreach (FrameworkElement item in Cards.Children)
-            item.Visibility = item.Name == (privacy ? "Private" : name) ? Visibility.Visible : Visibility.Collapsed;
+            item.Visibility = VisibleIf(item.Name == (privacy ? "Private" : name));
+        if (changed && !test)
+            Cards.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
         if (pin && !test) Activate();
-        if (pin && name == "Note" && !privacy) Editor.Focus();
+        if (pin && !privacy)
+        {
+            if (name == "Note") Editor.Focus();
+            if (name == "Clips") Search.Focus();
+        }
         if (name == "Shelf") ShowFiles();
+        if (name == "Player" && !test) RefreshMedia();
+        ShowPlayer();
         RefreshStatus();
+        Shape();
     }
 
     void Collapse()
@@ -155,18 +215,21 @@ public partial class Island : Window
         hover.Stop();
         leave.Stop();
         SaveNote();
-        expanded = pinned = false;
+        expanded = pinned = peeking = false;
+        notice = null;
         Expanded.Visibility = Visibility.Collapsed;
-        Expanded.BeginAnimation(OpacityProperty, null);
-        Compact.Visibility = Visibility.Visible;
-        compactWidth = 0;
         RenderCompact();
+        Shape();
     }
 
     void OnEnter(object sender, MouseEventArgs e)
     {
         leave.Stop();
-        if (!expanded && hoverEnabled) hover.Start();
+        if (!expanded && options.Hover)
+        {
+            hover.Interval = TimeSpan.FromMilliseconds(peeking ? 50 : 100);
+            hover.Start();
+        }
     }
 
     void OnLeave(object sender, MouseEventArgs e)
@@ -178,20 +241,40 @@ public partial class Island : Window
     void OnPress(object sender, MouseButtonEventArgs e)
     {
         if (!expanded) { Expand(DefaultCard(), true); e.Handled = true; }
-        else if (!pinned) { pinned = true; Activate(); RefreshStatus(); }
+        else if (!pinned && !Pin.IsMouseOver) { pinned = true; Activate(); RefreshStatus(); }
     }
 
     void OnKey(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape) Collapse();
+        if (e.Key == Key.Space && expanded && !privacy && card == "Player" && hasMedia &&
+            e.OriginalSource is not System.Windows.Controls.Primitives.ButtonBase)
+        {
+            e.Handled = true;
+            Transport(Play, e);
+        }
     }
 
-    void CollapseClick(object sender, RoutedEventArgs e) => Collapse();
+    void OpenCard(object sender, RoutedEventArgs e)
+    {
+        string name = (string)((Button)sender).Tag;
+        Expand(card == name ? DefaultCard() : name, true);
+    }
+
+    void TogglePin(object sender, RoutedEventArgs e)
+    {
+        pinned = !pinned;
+        if (pinned) Activate();
+        RefreshStatus();
+    }
+
     void PrivacyClick(object sender, RoutedEventArgs e) => TogglePrivacy();
     void TogglePrivacy()
     {
         privacy = !privacy;
         notice = null;
+        peeking = false;
+        hudUntil = DateTime.MinValue;
         if (expanded) Expand(card, true);
         RenderCompact();
     }
@@ -206,42 +289,87 @@ public partial class Island : Window
 
     void RefreshStatus()
     {
-        Status.Text = privacy ? "Veylit  /  Private" : notice ?? (card switch {
-            "Note" => noteDirty ? "Saving…" : "Quick note  /  Saved on this PC",
-            "Shelf" => $"{shelf.Count} on shelf  /  Originals stay in place",
-            "Clips" => capturing ? "Capture on  /  Click a copy to reuse it" : "Capture off  /  Enable for this session",
-            "FocusCard" => running ? "Focus in progress" : paused ? "Focus paused" : "Choose a duration in minutes",
-            _ => pinned ? "Veylit  /  Esc to collapse" : "Veylit  /  Click to keep open"
-        });
+        Pin.Foreground = pinned ? Brushes.White : (Brush)FindResource("Dim");
+        Pin.Content = pinned ? "\uE840" : "\uE718";
+        Pin.ToolTip = pinned ? "Unpin" : "Keep open";
+        Status.Text = privacy ? "" : notice ?? (card == "Note" && noteDirty ? "Saving…" : "");
+        Status.Visibility = VisibleIf(Status.Text.Length > 0);
+        LayoutCard();
     }
 
-    int compactWidth;
+    void PeekTrack()
+    {
+        if (expanded || privacy || Surface.IsMouseOver && !test) return;
+        peekUntil = DateTime.UtcNow.AddSeconds(3.2);
+        peeking = true;
+        RenderCompact();
+    }
+
+    void ShowHud(int? volume)
+    {
+        if (expanded || privacy) return;
+        hudVolume = volume;
+        hudUntil = DateTime.UtcNow.AddSeconds(1.6);
+        RenderCompact();
+    }
+
     void RenderCompact()
     {
         if (expanded) return;
-        bool music = false;
-        int width = 210;
-        if (privacy) (Badge.Text, Summary.Text, Detail.Text) = ("\uED1A", "Private", "");
-        else if (notice != null)
+        peeking &= !privacy && hasMedia && DateTime.UtcNow < peekUntil && notice == null;
+        Peek.Visibility = VisibleIf(peeking);
+        Compact.Visibility = VisibleIf(!peeking);
+        if (peeking)
         {
-            width = 310;
-            (Badge.Text, Summary.Text, Detail.Text) = ("\uE73E", notice, "");
+            ResizeIsland(372, Floating ? 60 : 84);
+            UpdateWave();
+            return;
+        }
+        int wing = 0;
+        bool music = false, timer = false, bar = false;
+        Badge.Text = Summary.Text = Detail.Text = "";
+        Detail.Foreground = Brushes.White;
+        Summary.FontFamily = FontFamily;
+        if (privacy)
+        {
+            Summary.FontFamily = new FontFamily("Segoe MDL2 Assets");
+            Summary.Text = "\uED1A";
+        }
+        else if (ringing) (Badge.Text, Detail.Text, wing) = ("\uE7EC", "Alarm", 42);
+        else if (notice != null) (Summary.Text, wing) = (notice, 60);
+        else if (DateTime.UtcNow < hudUntil)
+        {
+            wing = 60;
+            if (hudVolume is int level)
+            {
+                Badge.Text = level <= 0 ? "\uE74F" : "\uE767";
+                HudFill.Width = Math.Clamp(level * .34, 0, 34);
+                bar = true;
+            }
+            else (Badge.Text, Detail.Text) = (PowerIcon.Text, battery);
         }
         else if (running || paused || finished)
-            (Badge.Text, Summary.Text, Detail.Text) = ("\uE916", finished ? "Done" : Countdown.Text, paused ? "II" : "Focus");
-        else if (hasMedia)
+        {
+            timer = true;
+            wing = 58;
+            Detail.Text = finished ? "Done" : Countdown.Text;
+            Detail.Foreground = paused ? (Brush)FindResource("Dim") : Mint;
+        }
+        else if (hasMedia && playing)
         {
             music = true;
-            width = 294;
-            (Badge.Text, Summary.Text, Detail.Text) = (Cover.ImageSource == null ? "\uE8D6" : "", Track.Text, playing ? "" : "II");
+            wing = 36;
+            if (Cover.ImageSource == null) Badge.Text = "\uE8D6";
         }
-        else if (shelf.Count > 0)
-            (Badge.Text, Summary.Text, Detail.Text) = ("\uE8B7", "Shelf", shelf.Count.ToString());
-        else (Badge.Text, Summary.Text, Detail.Text) = ("\uE823", DateTime.Now.ToString("t"), battery);
-        MiniCover.Source = music ? Cover.ImageSource : null;
-        ShowWave(music && playing);
-        Summary.TextAlignment = music ? TextAlignment.Left : TextAlignment.Center;
-        if (width != compactWidth) { compactWidth = width; ResizeIsland(width, 34); }
+        else if (shelf.Count > 0) (Badge.Text, Detail.Text, wing) = ("\uE8B7", shelf.Count.ToString(), 36);
+        else if (options.Clock) Summary.Text = DateTime.Now.ToString("t");
+        MiniCover.ImageSource = music ? Cover.ImageSource : null;
+        MiniRing.Visibility = VisibleIf(timer);
+        HudBar.Visibility = VisibleIf(bar);
+        Wave.Visibility = VisibleIf(music);
+        Compact.Margin = new Thickness(Floating ? 10 : 17, 0, Floating ? 10 : 17, 0);
+        UpdateWave();
+        ResizeIsland(180 + 2 * wing, Floating ? 18 : 24);
     }
 
     string battery = "";
@@ -249,7 +377,7 @@ public partial class Island : Window
     void Refresh()
     {
         if (!expanded && !test)
-            Surface.Visibility = Native.FullScreen(handle) ? Visibility.Hidden : Visibility.Visible;
+            Surface.Visibility = VisibleIf(!Native.FullScreen(handle));
         if (notice != null && DateTime.UtcNow >= noticeUntil) notice = null;
         var power = Forms.SystemInformation.PowerStatus;
         bool hasBattery = power.BatteryChargeStatus != Forms.BatteryChargeStatus.Unknown &&
@@ -257,14 +385,35 @@ public partial class Island : Window
                           power.BatteryLifePercent is >= 0 and <= 1;
         battery = hasBattery ? $"{Math.Round(power.BatteryLifePercent * 100)}%" : "";
         bool charging = power.PowerLineStatus == Forms.PowerLineStatus.Online;
-        Power.Text = hasBattery ? (charging ? "Plugged in   " : "") + battery : DateTime.Now.ToString("ddd, MMM d");
-        if (hasBattery && lastPower != null && lastPower != power.PowerLineStatus)
-            Notify((charging ? "Plugged in   " : "On battery   ") + battery);
+        Power.Text = hasBattery ? battery + "  " : "";
+        PowerIcon.Text = !hasBattery ? "\uE7F6" : charging ? "\uE945" : "\uE83F";
+        PowerIcon.Foreground = charging && hasBattery ? Mint : Brushes.White;
+        if (hasBattery && lastPower != null && lastPower != power.PowerLineStatus) ShowHud(null);
         lastPower = power.PowerLineStatus;
         UpdateFocus();
-        RefreshMedia();
+        UpdateToday();
+        if (!test) RefreshMedia();
         RefreshStatus();
         RenderCompact();
+    }
+    void Apply(Preferences value)
+    {
+        options = value;
+        if (expanded) LayoutCard(); else RenderCompact();
+        Shape();
+        try
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(SettingsPath, System.Text.Json.JsonSerializer.Serialize(options));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notify("Could not save settings"); }
+    }
+
+    void OpenSettings(object sender, RoutedEventArgs e)
+    {
+        modal = true;
+        var point = ((Button)sender).PointToScreen(new Point(0, 26));
+        tray.ContextMenuStrip!.Show((int)point.X, (int)point.Y);
     }
 
     void Toggle() { if (expanded && pinned) Collapse(); else Expand(DefaultCard(), true); }
@@ -285,12 +434,25 @@ public partial class Island : Window
         Entry("Clipboard   Ctrl+Alt+V", () => Expand("Clips", true), 'V');
         Entry("Privacy   Ctrl+Alt+P", TogglePrivacy, 'P');
         menu.Items.Add(new Forms.ToolStripSeparator());
-        var floatItem = new Forms.ToolStripMenuItem("Floating capsule") { CheckOnClick = true };
-        floatItem.CheckedChanged += (_, _) => { floating = floatItem.Checked; Center(); Shape(); };
-        menu.Items.Add(floatItem);
-        var hoverItem = new Forms.ToolStripMenuItem("Open on hover") { CheckOnClick = true, Checked = true };
-        hoverItem.CheckedChanged += (_, _) => hoverEnabled = hoverItem.Checked;
+        foreach (Look look in Enum.GetValues<Look>())
+        {
+            var item = new Forms.ToolStripMenuItem(look == Look.Glass ? "Liquid Glass" : look.ToString()) { Tag = look };
+            item.Click += (_, _) => Apply(options with { Style = look });
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        var hoverItem = new Forms.ToolStripMenuItem("Open on hover") { Checked = options.Hover, CheckOnClick = true };
+        hoverItem.Click += (_, _) => Apply(options with { Hover = hoverItem.Checked });
         menu.Items.Add(hoverItem);
+        var idle = new Forms.ToolStripMenuItem("Show clock when idle") { Checked = options.Clock, CheckOnClick = true };
+        idle.Click += (_, _) => Apply(options with { Clock = idle.Checked });
+        menu.Items.Add(idle);
+        menu.Opening += (_, _) => {
+            foreach (Forms.ToolStripItem item in menu.Items)
+                if (item is Forms.ToolStripMenuItem choice && choice.Tag is Look look)
+                    choice.Checked = look == options.Style;
+        };
+        menu.Closed += (_, _) => { modal = false; if (expanded && pinned && !test) Activate(); };
         menu.Items.Add("Quit Veylit", null, (_, _) => Close());
         tray.ContextMenuStrip = menu;
         try { tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!); }
