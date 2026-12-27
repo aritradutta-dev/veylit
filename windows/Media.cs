@@ -121,8 +121,33 @@ public partial class Island
         finally { seeking = false; }
     }
 
+    // Capture the whole rail so a drag can start anywhere, including away from the tiny thumb.
+    static void EnableScrubbing(Slider slider)
+    {
+        void Move(System.Windows.Input.MouseEventArgs e)
+        {
+            if (slider.ActualWidth > 0)
+                slider.Value = Math.Clamp(e.GetPosition(slider).X / slider.ActualWidth, 0, 1) * slider.Maximum;
+        }
+        slider.PreviewMouseLeftButtonDown += (_, e) => {
+            slider.Focus();
+            if (!slider.CaptureMouse()) return;
+            Move(e);
+            e.Handled = true;
+        };
+        slider.PreviewMouseMove += (_, e) => { if (slider.IsMouseCaptured) Move(e); };
+        slider.PreviewMouseLeftButtonUp += (_, e) => {
+            if (!slider.IsMouseCaptured) return;
+            Move(e);
+            slider.ReleaseMouseCapture();
+            e.Handled = true;
+        };
+    }
+
     async void SetupMedia()
     {
+        EnableScrubbing(Timeline);
+        EnableScrubbing(Volume);
         seekDelay.Tick += (_, _) => CommitSeek();
         Timeline.ValueChanged += (_, _) => {
             if (readingTime || !Timeline.IsEnabled) return;

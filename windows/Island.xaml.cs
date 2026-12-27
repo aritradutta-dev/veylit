@@ -138,6 +138,7 @@ public partial class Island : Window
         }
     }
 
+    bool testMotion;
     void ResizeIsland(double width, double height)
     {
         double inset = Floating ? (expanded || peeking ? 30 : 3) : 0;
@@ -149,7 +150,7 @@ public partial class Island : Window
             if ((double)Surface.GetAnimationBaseValue(property) == target) return;
             double from = (double)Surface.GetValue(property);
             Surface.SetValue(property, target);
-            Surface.BeginAnimation(property, test || !SystemParameters.ClientAreaAnimation ? null :
+            Surface.BeginAnimation(property, !testMotion && (test || !SystemParameters.ClientAreaAnimation) ? null :
                 new DoubleAnimation(from, target, TimeSpan.FromMilliseconds(550)) {
                     EasingFunction = spring, FillBehavior = FillBehavior.Stop
                 });
@@ -184,6 +185,8 @@ public partial class Island : Window
         leave.Stop();
         Surface.Visibility = Visibility.Visible;
         bool changed = !expanded || card != name;
+        if (!expanded) SetHoverScale(false);
+        if (card != name) notice = null;
         expanded = true;
         peeking = false;
         pinned = pin;
@@ -222,10 +225,22 @@ public partial class Island : Window
         Shape();
     }
 
+    void SetHoverScale(bool over)
+    {
+        if (test || !SystemParameters.ClientAreaAnimation) return;
+        double target = over ? 1.06 : 1;
+        var animation = new DoubleAnimation(target, TimeSpan.FromMilliseconds(140)) {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        HoverScale.BeginAnimation(ScaleTransform.ScaleXProperty, animation);
+        HoverScale.BeginAnimation(ScaleTransform.ScaleYProperty, animation);
+    }
+
     void OnEnter(object sender, MouseEventArgs e)
     {
         leave.Stop();
-        if (!expanded && options.Hover)
+        if (!expanded && !peeking) SetHoverScale(true);
+        if (!test && !expanded && options.Hover)
         {
             hover.Interval = TimeSpan.FromMilliseconds(peeking ? 50 : 100);
             hover.Start();
@@ -235,6 +250,7 @@ public partial class Island : Window
     void OnLeave(object sender, MouseEventArgs e)
     {
         hover.Stop();
+        SetHoverScale(false);
         if (expanded && !pinned) leave.Start();
     }
 
@@ -377,7 +393,7 @@ public partial class Island : Window
     void Refresh()
     {
         if (!expanded && !test)
-            Surface.Visibility = VisibleIf(!Native.FullScreen(handle));
+            Surface.Visibility = Native.FullScreen(handle) ? Visibility.Hidden : Visibility.Visible;
         if (notice != null && DateTime.UtcNow >= noticeUntil) notice = null;
         var power = Forms.SystemInformation.PowerStatus;
         bool hasBattery = power.BatteryChargeStatus != Forms.BatteryChargeStatus.Unknown &&

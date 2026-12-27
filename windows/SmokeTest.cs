@@ -10,7 +10,7 @@ namespace Veylit;
 public partial class Island
 {
     // Exercise the published WPF executable on Windows without using personal data.
-    void RunSmokeTest()
+    async void RunSmokeTest()
     {
         try
         {
@@ -30,6 +30,13 @@ public partial class Island
                 png.Save(file);
             }
 
+            // Let WPF run a real interrupted transition before taking deterministic snapshots.
+            testMotion = true;
+            Expand("Player", true);
+            await System.Threading.Tasks.Task.Delay(100);
+            Collapse();
+            await System.Threading.Tasks.Task.Delay(750);
+            testMotion = false;
             ++generation;
             hasMedia = false;
             Cover.ImageSource = null;
@@ -64,6 +71,7 @@ public partial class Island
             Timeline.Value = 87.0 / 213;
             ShowPosition();
             Volume.Value = 65;
+            PlayGlyph.Data = Geometry.Parse("M0,0 H6 V20 H0 Z M13,0 H19 V20 H13 Z");
             Snapshot("NowPlaying");
             Check(Surface.ActualWidth == 514 && Surface.ActualHeight == 202, "Player dimensions");
             Check(Elapsed.Text == "1:27" && RemainingTime.Text == "−2:06", "Timeline");
@@ -115,10 +123,9 @@ public partial class Island
             Minutes.Text = "0";
             StartFocus(this, click);
             Check(!running, "Zero duration accepted");
-            notice = null;
             Preset(new Button { Tag = "15" }, click);
             ToggleAwake(this, click);
-            Check(awake && running, "Focus preset");
+            Check(awake && running && !Status.IsVisible, "Focus preset");
             end = DateTime.UtcNow.AddMinutes(9);
             UpdateFocus();
             Snapshot("Timer");

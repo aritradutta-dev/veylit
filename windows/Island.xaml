@@ -58,11 +58,22 @@
    <Setter Property="ContentTemplate"><Setter.Value>
     <DataTemplate>
      <StackPanel Orientation="Horizontal">
-      <TextBlock Text="{Binding}" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center"/>
+      <Grid VerticalAlignment="Center">
+       <TextBlock x:Name="Glyph" Text="{Binding}" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center"/>
+       <Path x:Name="Symbol" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" VerticalAlignment="Center"/>
+      </Grid>
       <TextBlock x:Name="Label" Visibility="Collapsed" Margin="5,0,0,0"
         Text="{Binding ToolTip, RelativeSource={RelativeSource AncestorType=RadioButton}}"/>
      </StackPanel>
      <DataTemplate.Triggers>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=RadioButton}}" Value="Player">
+       <Setter TargetName="Glyph" Property="Visibility" Value="Collapsed"/>
+       <Setter TargetName="Symbol" Property="Data" Value="M0 0 L10 6 L0 12 Z"/>
+      </DataTrigger>
+      <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=RadioButton}}" Value="Shelf">
+       <Setter TargetName="Glyph" Property="Visibility" Value="Collapsed"/>
+       <Setter TargetName="Symbol" Property="Data" Value="M0 6 L3 0 H11 L14 6 V11 H0 Z M2 5 H5 V7 H9 V5 H12 L10 1.5 H4 Z"/>
+      </DataTrigger>
       <DataTrigger Binding="{Binding IsChecked, RelativeSource={RelativeSource AncestorType=RadioButton}}" Value="True">
        <Setter TargetName="Label" Property="Visibility" Value="Visible"/>
       </DataTrigger>
@@ -96,7 +107,7 @@
     <Track x:Name="PART_Track">
      <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource Rail}" Background="White"/></Track.DecreaseRepeatButton>
      <Track.Thumb><Thumb Width="5"><Thumb.Template><ControlTemplate TargetType="Thumb">
-      <Grid Background="Transparent"><Border Background="White" Height="5" CornerRadius="3"/></Grid>
+      <Grid Background="Transparent"><Border Background="White" Height="5" Margin="-5,0,0,0" CornerRadius="3"/></Grid>
      </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
      <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource Rail}" Background="#38FFFFFF"/></Track.IncreaseRepeatButton>
     </Track>
@@ -107,9 +118,10 @@
   </Style>
  </Window.Resources>
 
- <Grid x:Name="Surface" Width="194" Height="24" HorizontalAlignment="Center" VerticalAlignment="Top"
+ <Grid x:Name="Surface" RenderTransformOrigin="0.5,0" Width="194" Height="24" HorizontalAlignment="Center" VerticalAlignment="Top"
        MouseEnter="OnEnter" MouseLeave="OnLeave" PreviewMouseLeftButtonDown="OnPress"
        AllowDrop="True" PreviewDragOver="OnDragOver" PreviewDrop="OnDrop" PreviewDragLeave="OnDragLeave">
+  <Grid.RenderTransform><ScaleTransform x:Name="HoverScale"/></Grid.RenderTransform>
   <Path x:Name="Shell" Fill="Black" StrokeThickness="1"/>
   <Grid x:Name="Compact" Margin="17,0" VerticalAlignment="Center" Cursor="Hand">
    <TextBlock x:Name="Badge" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center"/>
@@ -297,21 +309,26 @@
      </DockPanel>
     </Border>
     <Grid x:Name="Note" Visibility="Collapsed">
-     <TextBox x:Name="Editor" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Padding="12,8" MaxLength="100000" FontSize="15" ToolTip="Quick note · saved on this PC"/>
+     <TextBox x:Name="Editor" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Padding="12,8" MaxLength="100000" FontSize="15" ToolTip="Quick note · saved on this PC">
+      <TextBox.Resources><Style TargetType="Border"><Setter Property="CornerRadius" Value="12"/></Style></TextBox.Resources>
+     </TextBox>
     </Grid>
     <Grid x:Name="Clips" Visibility="Collapsed">
      <Grid.RowDefinitions><RowDefinition Height="36"/><RowDefinition/></Grid.RowDefinitions>
      <DockPanel>
       <Button DockPanel.Dock="Right" Content="Clear" Click="ClearClips"/>
       <Button x:Name="Capture" DockPanel.Dock="Right" Content="Enable" Click="ToggleCapture"/>
-      <TextBox x:Name="Search" Margin="0,2,8,2" ToolTip="Search copies" VerticalContentAlignment="Center"/>
+      <Grid Margin="0,2,8,2">
+       <TextBox x:Name="Search" ToolTip="Search copies" VerticalContentAlignment="Center"/>
+       <TextBlock x:Name="SearchHint" IsHitTestVisible="False" Text="Search copies" Margin="10,0" VerticalAlignment="Center" Style="{StaticResource Muted}"/>
+      </Grid>
      </DockPanel>
      <TextBlock x:Name="ClipHint" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource Muted}" Text="Enable to keep your last 20 text copies in memory."/>
      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0"><StackPanel x:Name="Copies"/></ScrollViewer>
     </Grid>
     <StackPanel x:Name="Devices" Visibility="Collapsed" VerticalAlignment="Center">
      <TextBlock Text="Sound output" FontSize="15" FontWeight="SemiBold"/>
-     <TextBlock x:Name="OutputName" Style="{StaticResource Muted}" Margin="0,4,0,14"/>
+     <TextBlock x:Name="OutputName" Text="No default output" Style="{StaticResource Muted}" Margin="0,4,0,14"/>
      <StackPanel Orientation="Horizontal">
       <Button Content="Sound settings" Click="SystemSettings" Tag="ms-settings:sound"/>
       <Button Content="Bluetooth devices" Click="SystemSettings" Tag="ms-settings:bluetooth"/>
@@ -319,7 +336,13 @@
     </StackPanel>
     <StackPanel x:Name="Help" Visibility="Collapsed" VerticalAlignment="Center">
      <TextBlock Text="Shortcuts" FontSize="15" FontWeight="SemiBold"/>
-     <TextBlock Margin="0,6" LineHeight="21" Text="Ctrl + Alt + Space    Toggle the island       Esc    Collapse&#x0a;Ctrl + Alt + N            Quick note                  Ctrl + Alt + V    Clipboard&#x0a;Ctrl + Alt + P            Privacy mode             Space    Play or pause"/>
+     <Grid Margin="0,6">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="108"/><ColumnDefinition Width="126"/><ColumnDefinition Width="92"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <TextBlock LineHeight="21" Style="{StaticResource Muted}" Text="Ctrl + Alt + Space&#x0a;Ctrl + Alt + N&#x0a;Ctrl + Alt + P"/>
+      <TextBlock LineHeight="21" Grid.Column="1" Text="Toggle island&#x0a;Quick note&#x0a;Privacy mode"/>
+      <TextBlock LineHeight="21" Grid.Column="2" Style="{StaticResource Muted}" Text="Esc&#x0a;Ctrl + Alt + V&#x0a;Space"/>
+      <TextBlock LineHeight="21" Grid.Column="3" Text="Collapse&#x0a;Clipboard&#x0a;Play or pause"/>
+     </Grid>
      <DockPanel><Button Content="Privacy mode" Click="PrivacyClick" DockPanel.Dock="Right"/>
       <TextBlock Text="Click to pin. Click outside to close." Style="{StaticResource Muted}" VerticalAlignment="Center"/>
      </DockPanel>

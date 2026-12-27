@@ -124,6 +124,8 @@ public partial class Island
                 }
                 duration = remaining = TimeSpan.FromMinutes(min);
             }
+            notice = null;
+            RefreshStatus();
             paused = finished = false;
             end = DateTime.UtcNow + remaining;
             running = true;
@@ -323,6 +325,7 @@ public partial class Island
 
     void ShowCopies()
     {
+        SearchHint.Visibility = VisibleIf(Search.Text.Length == 0);
         Copies.Children.Clear();
         foreach (string copy in history.Where(value => value.Contains(Search.Text, StringComparison.OrdinalIgnoreCase)))
         {
