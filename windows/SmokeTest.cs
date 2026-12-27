@@ -36,6 +36,17 @@ public partial class Island
             notice = null;
             Collapse();
             Snapshot("Compact");
+            Check(tray.Icon != null && tray.ContextMenuStrip != null, "Tray setup");
+            _ = Native.FullScreen(handle);
+            hasMedia = playing = true;
+            string title = Track.Text;
+            Track.Text = "Music playback";
+            RenderCompact();
+            Check(Wave.IsVisible && Wave.Children.Count == 5, "Playback animation");
+            Snapshot("Music");
+            Track.Text = title;
+            hasMedia = playing = false;
+            RenderCompact();
             foreach (RadioButton tab in Tabs.Children)
             {
                 tab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

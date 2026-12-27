@@ -3,6 +3,8 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using Windows.Media.Control;
 using NAudio.CoreAudioApi;
 using Session = Windows.Media.Control.GlobalSystemMediaTransportControlsSession;
@@ -19,6 +21,31 @@ public partial class Island
     bool hasMedia, playing, readingVolume;
     int generation;
     int? lastVolume;
+
+    void ShowWave(bool show)
+    {
+        if (show == (Wave.Visibility == Visibility.Visible)) return;
+        Wave.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show)
+        {
+            foreach (Border bar in Wave.Children) bar.BeginAnimation(HeightProperty, null);
+            Wave.Children.Clear();
+            return;
+        }
+        foreach (int height in new[] { 8, 14, 18, 11, 7 })
+        {
+            var bar = new Border {
+                Width = 3, Height = height, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(1), CornerRadius = new CornerRadius(2),
+                Background = (Brush)FindResource("Mint")
+            };
+            Wave.Children.Add(bar);
+            if (SystemParameters.ClientAreaAnimation)
+                bar.BeginAnimation(HeightProperty, new DoubleAnimation(4, height, TimeSpan.FromMilliseconds(105 + height * 10)) {
+                    AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever
+                });
+        }
+    }
 
     async void SetupMedia()
     {

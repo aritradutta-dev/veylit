@@ -33,6 +33,10 @@ If you like it, a ⭐ helps other people find it.
 
 ## Install
 
+**Windows preview** · [Download for Windows or install from PowerShell](windows/README.md). Native x64 and ARM64 builds include media controls, Focus, Shelf, quick notes and optional text clipboard history. The feature guide below describes the Mac app.
+
+### macOS
+
 **Download:** grab [Veylit.dmg](https://github.com/code-savan/veylit/releases/latest/download/Veylit.dmg), open it and drag Veylit to Applications.
 
 **Homebrew:**

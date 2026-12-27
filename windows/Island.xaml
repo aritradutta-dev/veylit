@@ -65,9 +65,9 @@
   </Style>
  </Window.Resources>
 
- <Grid x:Name="Surface" Width="210" Height="34" HorizontalAlignment="Center" VerticalAlignment="Top"
+ <Grid x:Name="Surface" ClipToBounds="True" Width="210" Height="34" HorizontalAlignment="Center" VerticalAlignment="Top"
        MouseEnter="OnEnter" MouseLeave="OnLeave" PreviewMouseLeftButtonDown="OnPress"
-       AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop" DragLeave="OnDragLeave">
+       AllowDrop="True" PreviewDragOver="OnDragOver" PreviewDrop="OnDrop" PreviewDragLeave="OnDragLeave">
   <Path x:Name="Shell" Fill="Black" StrokeThickness="1"/>
   <Grid x:Name="Compact" Margin="21,0" VerticalAlignment="Center" Height="29" Cursor="Hand">
    <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition/><ColumnDefinition Width="40"/></Grid.ColumnDefinitions>
@@ -75,6 +75,7 @@
    <Image x:Name="MiniCover" Width="21" Height="21" Stretch="UniformToFill" HorizontalAlignment="Left"/>
    <TextBlock x:Name="Summary" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="13" FontWeight="SemiBold" TextAlignment="Center"/>
    <TextBlock x:Name="Detail" Grid.Column="2" VerticalAlignment="Center" FontSize="12" TextAlignment="Right" Foreground="{StaticResource Mint}"/>
+   <StackPanel x:Name="Wave" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" Visibility="Collapsed"/>
   </Grid>
   <Grid x:Name="Expanded" Visibility="Collapsed" Width="464" Height="214" VerticalAlignment="Top" Margin="0,15,0,0">
    <Grid.RowDefinitions><RowDefinition Height="36"/><RowDefinition Height="*"/><RowDefinition Height="24"/></Grid.RowDefinitions>

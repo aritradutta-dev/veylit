@@ -61,7 +61,7 @@ public partial class Island : Window
         SourceInitialized += (_, _) => {
             handle = new WindowInteropHelper(this).Handle;
             HwndSource.FromHwnd(handle).AddHook(Messages);
-            if (!test) SetupTray();
+            SetupTray();
         };
         Loaded += (_, _) => {
             SetupTools();
@@ -120,13 +120,20 @@ public partial class Island : Window
         Resize(HeightProperty, height);
     }
 
-    string DefaultCard() => running || paused ? "FocusCard" : "Player";
+    string DefaultCard() => running || paused || finished ? "FocusCard" :
+        !hasMedia && shelf.Count > 0 ? "Shelf" : "Player";
 
     void Expand(string name, bool pin)
     {
         hover.Stop();
         leave.Stop();
-        if (!expanded) ResizeIsland(524, 246);
+        Surface.Visibility = Visibility.Visible;
+        if (!expanded)
+        {
+            ResizeIsland(524, 246);
+            if (!test && SystemParameters.ClientAreaAnimation)
+                Expanded.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(235)));
+        }
         expanded = true;
         pinned = pin;
         card = name;
@@ -150,6 +157,7 @@ public partial class Island : Window
         SaveNote();
         expanded = pinned = false;
         Expanded.Visibility = Visibility.Collapsed;
+        Expanded.BeginAnimation(OpacityProperty, null);
         Compact.Visibility = Visibility.Visible;
         compactWidth = 0;
         RenderCompact();
@@ -213,7 +221,6 @@ public partial class Island : Window
         if (expanded) return;
         bool music = false;
         int width = 210;
-        MiniCover.Source = null;
         if (privacy) (Badge.Text, Summary.Text, Detail.Text) = ("\uED1A", "Private", "");
         else if (notice != null)
         {
@@ -226,12 +233,13 @@ public partial class Island : Window
         {
             music = true;
             width = 294;
-            MiniCover.Source = Cover.ImageSource;
-            (Badge.Text, Summary.Text, Detail.Text) = (MiniCover.Source == null ? "\uE8D6" : "", Track.Text, playing ? "▂▅▇▃" : "II");
+            (Badge.Text, Summary.Text, Detail.Text) = (Cover.ImageSource == null ? "\uE8D6" : "", Track.Text, playing ? "" : "II");
         }
         else if (shelf.Count > 0)
             (Badge.Text, Summary.Text, Detail.Text) = ("\uE8B7", "Shelf", shelf.Count.ToString());
         else (Badge.Text, Summary.Text, Detail.Text) = ("\uE823", DateTime.Now.ToString("t"), battery);
+        MiniCover.Source = music ? Cover.ImageSource : null;
+        ShowWave(music && playing);
         Summary.TextAlignment = music ? TextAlignment.Left : TextAlignment.Center;
         if (width != compactWidth) { compactWidth = width; ResizeIsland(width, 34); }
     }
@@ -240,6 +248,8 @@ public partial class Island : Window
     Forms.PowerLineStatus? lastPower;
     void Refresh()
     {
+        if (!expanded && !test)
+            Surface.Visibility = Native.FullScreen(handle) ? Visibility.Hidden : Visibility.Visible;
         if (notice != null && DateTime.UtcNow >= noticeUntil) notice = null;
         var power = Forms.SystemInformation.PowerStatus;
         bool hasBattery = power.BatteryChargeStatus != Forms.BatteryChargeStatus.Unknown &&
@@ -266,6 +276,7 @@ public partial class Island : Window
         {
             var item = menu.Items.Add(label, null, (_, _) => action());
             int id = shortcuts.Count + 1;
+            if (test) return;
             if (Native.RegisterHotKey(handle, id, 0x4003, key)) shortcuts.Add(id, action);
             else item.Text += " (shortcut busy)";
         }
@@ -282,10 +293,12 @@ public partial class Island : Window
         menu.Items.Add(hoverItem);
         menu.Items.Add("Quit Veylit", null, (_, _) => Close());
         tray.ContextMenuStrip = menu;
-        tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? System.Drawing.SystemIcons.Application;
+        try { tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!); }
+        catch (ArgumentException) { /* Use the standard application icon. */ }
+        tray.Icon ??= System.Drawing.SystemIcons.Application;
         tray.Text = "Veylit";
         tray.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) Toggle(); };
-        tray.Visible = true;
+        tray.Visible = !test;
     }
 
     nint Messages(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
@@ -305,6 +318,27 @@ public partial class Island : Window
 
 static class Native
 {
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct Rect { public int Left, Top, Right, Bottom; }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern nint GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool GetWindowRect(nint hwnd, out Rect bounds);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int GetClassName(nint hwnd, System.Text.StringBuilder name, int count);
+
+    public static bool FullScreen(nint island)
+    {
+        nint window = GetForegroundWindow();
+        if (window == 0 || window == island || !GetWindowRect(window, out var rect)) return false;
+        var display = Forms.Screen.PrimaryScreen;
+        if (display == null || rect.Left != 0 || rect.Top != 0 ||
+            rect.Right != display.Bounds.Width || rect.Bottom != display.Bounds.Height) return false;
+        var name = new System.Text.StringBuilder(256);
+        GetClassName(window, name, name.Capacity);
+        return name.ToString() is not ("WorkerW" or "Progman" or "Shell_TrayWnd");
+    }
+
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     public static extern bool RegisterHotKey(nint window, int id, int modifiers, int key);
     [System.Runtime.InteropServices.DllImport("user32.dll")]
