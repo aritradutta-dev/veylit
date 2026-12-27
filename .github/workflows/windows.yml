@@ -1,0 +1,51 @@
+name: Windows preview
+on:
+  push:
+    branches: [windows-preview]
+    paths: ['windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            rid: win-x64
+          - runner: windows-11-arm
+            rid: win-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet publish windows -c Release -r ${{ matrix.rid }} --self-contained -o dist
+      - name: Exercise the published island
+        shell: pwsh
+        run: |
+          $app = Start-Process ./dist/Veylit.exe -ArgumentList '--smoke-test' -PassThru
+          if (!$app.WaitForExit(60000)) { $app.Kill(); throw 'Startup timed out' }
+          if ($app.ExitCode -ne 0) {
+            Get-Content smoke-error.txt -ErrorAction SilentlyContinue
+            Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime'} -MaxEvents 3 -ErrorAction SilentlyContinue | Format-List Message
+            throw "Smoke test failed with code $($app.ExitCode)"
+          }
+          if (!(Test-Path Floating.png)) { throw 'Missing smoke test output' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.rid }}
+          path: "*.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Veylit-${{ matrix.rid }}
+          path: dist/Veylit.exe
+          compression-level: 0
